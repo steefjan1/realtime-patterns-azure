@@ -5,7 +5,7 @@ Six real-time communication patterns, one container image, one event source.
 Every endpoint carries the same price tick, produced once per second. Because the
 data is identical, you compare the delivery mechanism instead of the payload.
 
-Companion code for the post [Six Real-Time Patterns in Azure: What the Diagram Leaves Out](https://sjwiggers.com/).
+Companion code for the post [Six Real-Time Patterns in Azure: What the Diagram Leaves Out](https://sjwiggers.com/2026/08/17/real-time-patterns-in-azure/).
 
 ## What runs where
 
