@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+option csharp_namespace = "RealtimePatterns.Grpc";
+
+package ticker;
+
+service Ticker {
+  // Server streaming: the caller asks once and receives many.
+  rpc Subscribe (SubscribeRequest) returns (stream TickMessage);
+
+  // Bidirectional streaming: the caller adjusts the filter mid-stream.
+  rpc SubscribeInteractive (stream FilterMessage) returns (stream TickMessage);
+}
+
+message SubscribeRequest {
+  int64 after_id = 1;
+}
+
+message FilterMessage {
+  double min_price = 1;
+}
+
+message TickMessage {
+  int64 id = 1;
+  string symbol = 2;
+  double price = 3;
+  string at = 4;
+}

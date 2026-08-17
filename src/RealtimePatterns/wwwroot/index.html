@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Real-Time Patterns in Azure</title>
+<style>
+  :root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --blue:#2563eb; --green:#10b981; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px; background:#f8fafc; color:var(--ink);
+         font-family: "Segoe UI", Helvetica, Arial, sans-serif; }
+  h1 { font-size:26px; margin:0 0 4px; }
+  p.lead { color:var(--muted); margin:0 0 24px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:16px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .card h2 { font-size:17px; margin:0 0 2px; }
+  .card .sub { font-size:13px; color:var(--muted); margin:0 0 12px; }
+  .metrics { display:flex; gap:16px; font-size:13px; color:var(--muted); margin-bottom:10px; }
+  .metrics b { color:var(--ink); font-variant-numeric:tabular-nums; }
+  pre { background:#0f172a; color:#e2e8f0; border-radius:8px; padding:10px;
+        height:150px; overflow:auto; font-size:12px; margin:0; }
+  button { background:var(--blue); color:#fff; border:0; border-radius:6px;
+           padding:6px 12px; font-size:13px; cursor:pointer; margin-right:6px; }
+  button.ghost { background:#fff; color:var(--blue); border:1px solid var(--blue); }
+  .row { margin-top:10px; }
+  input { width:80px; padding:5px 8px; border:1px solid var(--line); border-radius:6px; font-size:13px; }
+</style>
+</head>
+<body>
+
+<h1>Real-Time Patterns in Azure</h1>
+<p class="lead">Six ways to deliver the same price tick. Watch the request count and the lag.</p>
+
+<div class="grid">
+
+  <div class="card">
+    <h2>1. Polling</h2>
+    <p class="sub">Client asks on a timer. Server answers immediately.</p>
+    <div class="metrics"><span>requests <b id="poll-req">0</b></span><span>lag <b id="poll-lag">-</b></span></div>
+    <pre id="poll-log"></pre>
+    <div class="row"><button onclick="startPolling()">Start</button><button class="ghost" onclick="stopPolling()">Stop</button></div>
+  </div>
+
+  <div class="card">
+    <h2>2. Long Polling</h2>
+    <p class="sub">Server holds the request until a tick arrives.</p>
+    <div class="metrics"><span>requests <b id="lp-req">0</b></span><span>lag <b id="lp-lag">-</b></span></div>
+    <pre id="lp-log"></pre>
+    <div class="row"><button onclick="startLongPoll()">Start</button><button class="ghost" onclick="stopLongPoll()">Stop</button></div>
+  </div>
+
+  <div class="card">
+    <h2>3. Server-Sent Events</h2>
+    <p class="sub">One request, many events, automatic reconnect.</p>
+    <div class="metrics"><span>requests <b id="sse-req">0</b></span><span>lag <b id="sse-lag">-</b></span></div>
+    <pre id="sse-log"></pre>
+    <div class="row"><button onclick="startSse()">Start</button><button class="ghost" onclick="stopSse()">Stop</button></div>
+  </div>
+
+  <div class="card">
+    <h2>4. WebSockets</h2>
+    <p class="sub">Two-way. Send a minimum price back up the socket.</p>
+    <div class="metrics"><span>requests <b id="ws-req">0</b></span><span>lag <b id="ws-lag">-</b></span></div>
+    <pre id="ws-log"></pre>
+    <div class="row">
+      <button onclick="startWs()">Start</button>
+      <button class="ghost" onclick="stopWs()">Stop</button>
+      <input id="ws-min" type="number" value="0" step="1">
+      <button class="ghost" onclick="sendFilter()">Filter</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>5. Webhooks</h2>
+    <p class="sub">Server to server. This pane only shows what arrived.</p>
+    <div class="metrics"><span>received <b id="wh-req">0</b></span></div>
+    <pre id="wh-log"></pre>
+    <div class="row"><button onclick="loadWebhooks()">Refresh</button></div>
+  </div>
+
+  <div class="card">
+    <h2>6. gRPC Streaming</h2>
+    <p class="sub">Browsers cannot call this directly. That is the lesson.</p>
+    <pre id="grpc-log">Use the grpcurl command in the README:
+
+grpcurl -plaintext -d '{"after_id":0}' \
+  localhost:8080 ticker.Ticker/Subscribe
+
+A browser needs grpc-web plus a translating
+proxy. If your client is a browser, use SSE.</pre>
+  </div>
+
+</div>
+
+<script>
+const log = (id, line) => {
+  const el = document.getElementById(id);
+  el.textContent = line + "\n" + el.textContent.split("\n").slice(0, 60).join("\n");
+};
+const lag = (iso) => Math.max(0, Date.now() - new Date(iso).getTime()) + " ms";
+
+// 1. Polling
+let pollTimer = null, pollReq = 0;
+function startPolling() {
+  if (pollTimer) return;
+  pollTimer = setInterval(async () => {
+    const res = await fetch("/api/stats");
+    const data = await res.json();
+    document.getElementById("poll-req").textContent = ++pollReq;
+    if (data.latest) {
+      document.getElementById("poll-lag").textContent = lag(data.latest.at);
+      log("poll-log", `#${data.latest.id} ${data.latest.price}`);
+    }
+  }, 3000);
+}
+function stopPolling() { clearInterval(pollTimer); pollTimer = null; }
+
+// 2. Long polling
+let lpRunning = false, lpReq = 0, lpAfter = 0;
+async function startLongPoll() {
+  if (lpRunning) return;
+  lpRunning = true;
+  while (lpRunning) {
+    try {
+      const res = await fetch("/api/longpoll/ticks?afterId=" + lpAfter);
+      document.getElementById("lp-req").textContent = ++lpReq;
+      if (res.status === 200) {
+        const ticks = await res.json();
+        for (const tick of ticks) {
+          lpAfter = tick.id;
+          document.getElementById("lp-lag").textContent = lag(tick.at);
+          log("lp-log", `#${tick.id} ${tick.price}`);
+        }
+      }
+    } catch (err) {
+      log("lp-log", "error, backing off");
+      await new Promise(r => setTimeout(r, 2000));
+    }
+  }
+}
+function stopLongPoll() { lpRunning = false; }
+
+// 3. SSE
+let sse = null, sseReq = 0;
+function startSse() {
+  if (sse) return;
+  sse = new EventSource("/api/sse/ticks");
+  sse.addEventListener("tick", (event) => {
+    const tick = JSON.parse(event.data);
+    document.getElementById("sse-req").textContent = ++sseReq;
+    document.getElementById("sse-lag").textContent = lag(tick.at);
+    log("sse-log", `#${tick.id} ${tick.price}`);
+  });
+  sse.onerror = () => log("sse-log", "reconnecting, Last-Event-ID sent automatically");
+}
+function stopSse() { if (sse) { sse.close(); sse = null; } }
+
+// 4. WebSockets
+let ws = null, wsReq = 0;
+function startWs() {
+  if (ws) return;
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${scheme}://${location.host}/ws/ticks`);
+  ws.onmessage = (event) => {
+    const tick = JSON.parse(event.data);
+    document.getElementById("ws-req").textContent = ++wsReq;
+    document.getElementById("ws-lag").textContent = lag(tick.at);
+    log("ws-log", `#${tick.id} ${tick.price}`);
+  };
+  ws.onclose = () => log("ws-log", "closed, you own the reconnect");
+}
+function stopWs() { if (ws) { ws.close(); ws = null; } }
+function sendFilter() {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(document.getElementById("ws-min").value);
+    log("ws-log", "sent filter upstream");
+  }
+}
+
+// 5. Webhooks
+async function loadWebhooks() {
+  const res = await fetch("/api/webhooks/received");
+  const items = await res.json();
+  document.getElementById("wh-req").textContent = items.length;
+  document.getElementById("wh-log").textContent =
+    items.map(i => `${i.eventId} at ${i.receivedAt}`).join("\n") || "nothing yet";
+}
+</script>
+</body>
+</html>

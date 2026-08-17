@@ -1,0 +1,38 @@
+<!--
+  API Management policy for a Server-Sent Events endpoint.
+
+  Without buffer-response="false" the gateway buffers chunks from the backend,
+  typically in 8 KB increments, and releases them only when the buffer fills or
+  the stream ends. The client sees nothing, then everything at once, then a
+  timeout. The application code is not at fault.
+
+  Note the hyphen in buffer-response. An underscore fails policy validation.
+-->
+<policies>
+  <inbound>
+    <base />
+    <set-backend-service base-url="https://YOUR-CONTAINER-APP.azurecontainerapps.io" />
+    <!-- Streaming responses cannot be cached. Say so explicitly. -->
+    <cache-lookup-value key="none" variable-name="skip" caching-type="internal" />
+  </inbound>
+  <backend>
+    <!--
+      buffer-response="false" is the whole fix.
+
+      timeout is the wait for backend response headers, in seconds. Stay at or
+      below 240. Higher values are not honored reliably, because the underlying
+      Azure network drops idle connections at that boundary. App Service inherits
+      the same limit as its 230 second request cap.
+    -->
+    <forward-request buffer-response="false" timeout="240" />
+  </backend>
+  <outbound>
+    <base />
+    <set-header name="X-Accel-Buffering" exists-action="override">
+      <value>no</value>
+    </set-header>
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>
